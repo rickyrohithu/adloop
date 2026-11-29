@@ -16,44 +16,44 @@ const DATA_FILE = process.env.DATA_FILE || path.join(process.cwd(), "data.json")
 
 // ---------- tiny JSON store ----------
 let db = { campaigns: [], variants: [], leads: [] };
-try { db = JSON.parse(fs.readFileSync(DATA_FILE, "utf8")); } catch { }
+try { db = JSON.parse(fs.readFileSync(DATA_FILE, "utf8")); } catch {}
 const save = () => fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2));
 const id = (n = 6) => crypto.randomBytes(n).toString("hex").slice(0, n);
 const esc = (s = "") => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const baseUrl = req => process.env.BASE_URL || `${req.headers["x-forwarded-proto"] || req.protocol}://${req.get("host")}`;
 
 const stats = v => ({
-    clicks: v.clicks || 0,
-    leads: db.leads.filter(l => l.variantId === v.id).length,
+  clicks: v.clicks || 0,
+  leads: db.leads.filter(l => l.variantId === v.id).length,
 });
 
 // ---------- creative template (SVG, no AI) ----------
-const PALETTES = [["#FF6B35", "#1B1B3A"], ["#2EC4B6", "#0B132B"], ["#7B2CBF", "#FFF"], ["#E63946", "#1D3557"], ["#F4A261", "#264653"]];
+const PALETTES = [["#FF6B35", "#1B1B3A"], ["#2EC4B6", "#0B132B"], ["#7B2CBF", "#FFF"], ["#E63946", "#FFFFFF"], ["#F4A261", "#264653"]];
 function wrap(text, max) {
-    const words = String(text || "").split(/\s+/), lines = []; let cur = "";
-    for (const w of words) { if ((cur + " " + w).trim().length > max) { lines.push(cur.trim()); cur = w; } else cur += " " + w; }
-    if (cur.trim()) lines.push(cur.trim());
-    return lines.slice(0, 5);
+  const words = String(text || "").split(/\s+/), lines = []; let cur = "";
+  for (const w of words) { if ((cur + " " + w).trim().length > max) { lines.push(cur.trim()); cur = w; } else cur += " " + w; }
+  if (cur.trim()) lines.push(cur.trim());
+  return lines.slice(0, 5);
 }
 // Claude can send its own SVG design. We only store it, after stripping anything executable.
 function cleanSvg(s = "") {
-    s = String(s).slice(0, 30000).trim();
-    if (!/^<svg[\s>]/i.test(s)) return "";
-    return s
-        .replace(/<\s*(script|foreignObject|iframe|object|embed|audio|video)[\s\S]*?(<\/\s*\1\s*>|$)/gi, "")
-        .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-        .replace(/\s(?:xlink:)?href\s*=\s*("(?!#)[^"]*"|'(?!#)[^']*')/gi, "")
-        .replace(/url\(\s*['"]?(?!#)[^)]*\)/gi, "none");
+  s = String(s).slice(0, 30000).trim();
+  if (!/^<svg[\s>]/i.test(s)) return "";
+  return s
+    .replace(/<\s*(script|foreignObject|iframe|object|embed|audio|video)[\s\S]*?(<\/\s*\1\s*>|$)/gi, "")
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/\s(?:xlink:)?href\s*=\s*("(?!#)[^"]*"|'(?!#)[^']*')/gi, "")
+    .replace(/url\(\s*['"]?(?!#)[^)]*\)/gi, "none");
 }
 function creativeSvg(v, c) {
-    if (v.svg) return v.svg;
-    const [bg, fg] = PALETTES[parseInt(v.id.slice(0, 2), 16) % PALETTES.length];
-    const head = wrap(v.headline, 18), body = wrap(v.body, 34);
-    let y = 230;
-    const h = head.map(l => `<text x="70" y="${(y += 82)}" font-size="68" font-weight="800" fill="${fg}">${esc(l)}</text>`).join("");
-    y += 30;
-    const b = body.map(l => `<text x="70" y="${(y += 46)}" font-size="34" fill="${fg}" opacity=".9">${esc(l)}</text>`).join("");
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1080" font-family="Helvetica,Arial,sans-serif">
+  if (v.svg) return v.svg;
+  const [bg, fg] = PALETTES[parseInt(v.id.slice(0, 2), 16) % PALETTES.length];
+  const head = wrap(v.headline, 18), body = wrap(v.body, 34);
+  let y = 230;
+  const h = head.map(l => `<text x="70" y="${(y += 82)}" font-size="68" font-weight="800" fill="${fg}">${esc(l)}</text>`).join("");
+  y += 30;
+  const b = body.map(l => `<text x="70" y="${(y += 46)}" font-size="34" fill="${fg}" opacity=".9">${esc(l)}</text>`).join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1080" font-family="Helvetica,Arial,sans-serif">
 <rect width="1080" height="1080" fill="${bg}"/><circle cx="960" cy="140" r="260" fill="${fg}" opacity=".08"/>
 <text x="70" y="120" font-size="34" font-weight="700" fill="${fg}" letter-spacing="3">${esc((c?.business || "").toUpperCase())}</text>
 ${v.offer ? `<rect x="70" y="150" rx="30" width="${Math.min(900, 60 + v.offer.length * 20)}" height="60" fill="${fg}"/><text x="100" y="192" font-size="30" font-weight="700" fill="${bg}">${esc(v.offer)}</text>` : ""}
@@ -63,15 +63,69 @@ ${h}${b}
 }
 
 // ---------- page chrome ----------
-const css = `*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:#f6f7fb;color:#15172b}
-.w{max-width:980px;margin:0 auto;padding:24px 16px}h1{margin:0 0 4px}a{color:#4a4af4}
-.card{background:#fff;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 1px 4px #0001}
-.grid{display:grid;grid-template-columns:260px 1fr;gap:18px}@media(max-width:700px){.grid{grid-template-columns:1fr}}
-input,textarea{width:100%;padding:9px;border:1px solid #ccd;border-radius:8px;font:inherit;margin:3px 0 9px}
-button,.btn{background:#4a4af4;color:#fff;border:0;border-radius:8px;padding:10px 16px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}
-.pill{display:inline-block;background:#eef;border-radius:99px;padding:3px 10px;font-size:13px;margin-right:6px}
-.win{background:#e6f8ec}small{color:#667}img{max-width:100%;border-radius:10px}`;
-const page = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${css}</style></head><body><div class="w">${body}</div></body></html>`;
+const FONTS = `<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet">`;
+const fmt = n => Number(n || 0).toLocaleString("en-IN");
+const css = `
+:root{--paper:#EEF0F6;--ink:#12131F;--muted:#5B5F77;--line:#D5D9E8;--blue:#2F3CF0;--coral:#FF5C7C;--disp:"Bricolage Grotesque",system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 "Instrument Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.w{max-width:1040px;margin:0 auto;padding:0 20px 90px}
+.top{display:flex;align-items:center;justify-content:space-between;padding:22px 0}
+.mark{display:flex;align-items:center;gap:10px;font:800 23px var(--disp);letter-spacing:-.02em;color:var(--ink);text-decoration:none}
+.back{color:var(--muted);text-decoration:none;font-weight:500}.back:hover{color:var(--blue)}
+h1{font:800 clamp(36px,7vw,60px)/1 var(--disp);letter-spacing:-.035em;margin:26px 0 10px}
+h2{font:800 28px/1.1 var(--disp);letter-spacing:-.02em;margin:48px 0 4px}
+h3{font:700 26px/1.1 var(--disp);letter-spacing:-.02em;margin:0 0 8px}
+p{margin:0 0 10px}small,.muted{color:var(--muted)}
+.lede{color:var(--muted);font-size:18px;max-width:52ch}
+.stats{display:flex;flex-wrap:wrap;gap:12px 48px;margin:30px 0 6px;padding-top:18px;border-top:2px solid var(--ink)}
+.stat b{display:block;font:800 44px/1 var(--disp);letter-spacing:-.03em}
+.stat span{color:var(--muted);font-size:15px}
+.row{display:grid;grid-template-columns:1fr repeat(4,84px);gap:12px;align-items:center;padding:20px 0;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
+.row:hover .rname b{color:var(--blue)}
+.rname b{display:block;font:700 24px/1.1 var(--disp);letter-spacing:-.02em}
+.rnum b{display:block;font:700 20px/1.2 var(--disp)}.rnum small{font-size:13px}
+.empty{padding:40px 0;max-width:46ch}
+.empty b{display:block;font:700 24px/1.15 var(--disp);margin-bottom:8px}
+.ad{display:grid;grid-template-columns:236px 1fr;gap:30px;padding:30px 0;border-top:1px solid var(--line)}
+.ad.lead{border-top:3px solid var(--blue)}
+.art img{width:100%;aspect-ratio:1;display:block;border-radius:6px;background:#dde}
+.tools{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:14px}
+.tools a,.linkbtn{color:var(--blue);background:none;border:0;padding:0;font:inherit;text-decoration:underline;cursor:pointer}
+.tag{display:inline-block;font-size:13px;font-weight:600;padding:2px 10px;border-radius:99px;background:var(--blue);color:#fff;margin:0 6px 8px 0}
+.tag.off{background:var(--line);color:var(--muted)}
+.copy{font-size:17px;max-width:56ch}
+.meta{color:var(--muted);font-size:15px}.meta b{color:var(--ink)}
+.meter{display:grid;gap:10px;margin:18px 0 6px;max-width:540px}
+.m{display:grid;grid-template-columns:96px 1fr 84px;gap:12px;align-items:center;font-size:14px}
+.m b{text-align:right;font-weight:700}
+.track{height:10px;background:#fff;border-radius:99px;overflow:hidden;border:1px solid var(--line)}
+.fill{height:100%;transform-origin:left;animation:grow .9s cubic-bezier(.2,.7,.2,1) both}
+.fill.p{background:var(--coral)}.fill.a{background:var(--blue)}
+@keyframes grow{from{transform:scaleX(0)}}
+@media (prefers-reduced-motion:reduce){.fill{animation:none}}
+.why{font-size:14px;color:var(--muted);max-width:56ch}
+.acts{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px}
+details{margin-top:6px;flex:1 1 100%}summary{cursor:pointer;font-weight:600;color:var(--blue);width:max-content}
+label{display:block;font-size:14px;font-weight:600;margin-top:14px}
+input,textarea{width:100%;margin-top:5px;padding:11px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;font:inherit;color:inherit}
+textarea.code{font:12px/1.4 ui-monospace,Menlo,monospace}
+.btn{display:inline-block;background:var(--ink);color:#fff;border:0;border-radius:8px;padding:11px 18px;font:600 15px/1 "Instrument Sans",sans-serif;cursor:pointer;text-decoration:none}
+.btn:hover{background:var(--blue)}
+.btn.ghost{background:transparent;color:var(--ink);border:1.5px solid var(--ink)}.btn.ghost:hover{background:var(--ink);color:#fff}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+table{width:100%;border-collapse:collapse;margin-top:10px}
+th{text-align:left;font-weight:600;color:var(--muted);font-size:14px}
+td,th{padding:11px 12px 11px 0;border-bottom:1px solid var(--line);vertical-align:top}
+@media(max-width:720px){
+ .ad{grid-template-columns:1fr;gap:16px}.art{max-width:320px}
+ .row{grid-template-columns:repeat(4,1fr)}.rname{grid-column:1/-1}
+ .stat b{font-size:36px}.m{grid-template-columns:80px 1fr 70px}.top .muted{display:none}
+}`;
+const page = (title, body, script = "") => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${FONTS}<style>${css}</style></head><body><div class="w">
+<header class="top"><a class="mark" href="/"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8.5" fill="none" stroke="#2F3CF0" stroke-width="3.5"/><circle cx="19" cy="15" r="8.5" fill="none" stroke="#FF5C7C" stroke-width="3.5"/></svg>AdLoop</a><span class="muted">Claude writes the ads. You run them.</span></header>
+${body}</div><script>${script}</script></body></html>`;
+const COPY_JS = `document.addEventListener('click',function(e){var b=e.target.closest('[data-copy]');if(!b)return;navigator.clipboard.writeText(b.dataset.copy).then(function(){var t=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=t},1400)})})`;
 
 // ---------- app ----------
 const app = express();
@@ -80,121 +134,160 @@ app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true }));
 
 const auth = (req, res, next) => {
-    const [u, p] = Buffer.from((req.headers.authorization || "").split(" ")[1] || "", "base64").toString().split(":");
-    if (u === ADMIN_USER && p === ADMIN_PASS) return next();
-    res.set("WWW-Authenticate", 'Basic realm="AdLoop"').status(401).send("Login required");
+  const [u, p] = Buffer.from((req.headers.authorization || "").split(" ")[1] || "", "base64").toString().split(":");
+  if (u === ADMIN_USER && p === ADMIN_PASS) return next();
+  res.set("WWW-Authenticate", 'Basic realm="AdLoop"').status(401).send("Login required");
 };
 
 // Dashboard
 app.get("/", auth, (req, res) => {
-    const rows = db.campaigns.slice().reverse().map(c => {
-        const vs = db.variants.filter(v => v.campaignId === c.id);
-        const clicks = vs.reduce((a, v) => a + stats(v).clicks, 0), leads = vs.reduce((a, v) => a + stats(v).leads, 0);
-        return `<div class="card"><a href="/c/${c.id}"><b>${esc(c.business)}</b></a> <span class="pill">${esc(c.goal || "")}</span><br><small>Budget ₹${esc(c.budget || 0)} · ${vs.length} ads · ${clicks} clicks · ${leads} leads</small></div>`;
-    }).join("") || `<div class="card">No campaigns yet. In Claude, say: "Make me a campaign for my bakery" and it will appear here.</div>`;
-    res.send(page("AdLoop", `<h1>AdLoop</h1><small>Claude writes the ads. This app runs them.</small>${rows}`));
+  const all = db.variants.map(stats);
+  const clicks = all.reduce((a, s) => a + s.clicks, 0), leads = all.reduce((a, s) => a + s.leads, 0);
+  const rate = clicks ? Math.round(leads / clicks * 100) : 0;
+  const rows = db.campaigns.slice().reverse().map(c => {
+    const vs = db.variants.filter(v => v.campaignId === c.id);
+    const cl = vs.reduce((a, v) => a + stats(v).clicks, 0), ld = vs.reduce((a, v) => a + stats(v).leads, 0);
+    return `<a class="row" href="/c/${c.id}"><span class="rname"><b>${esc(c.business)}</b><small>${esc(c.goal || "")}</small></span>
+<span class="rnum"><b>${vs.length}</b><small>ads</small></span><span class="rnum"><b>${cl}</b><small>clicks</small></span><span class="rnum"><b>${ld}</b><small>leads</small></span><span class="rnum"><b>₹${fmt(c.budget)}</b><small>budget</small></span></a>`;
+  }).join("") || `<div class="empty"><b>No campaigns yet</b>Open Claude and ask for one, for example "Make a Christmas campaign for my bakery with 4 ads." It appears here as soon as Claude sends it.</div>`;
+  res.send(page("AdLoop", `<h1>Campaigns</h1>
+<div class="stats"><div class="stat"><b>${fmt(db.campaigns.length)}</b><span>campaigns</span></div><div class="stat"><b>${fmt(clicks)}</b><span>clicks</span></div><div class="stat"><b>${fmt(leads)}</b><span>leads</span></div><div class="stat"><b>${rate}%</b><span>of clicks became leads</span></div></div>
+<div>${rows}</div>`));
 });
 
 // Campaign editor + results
 app.get("/c/:id", auth, (req, res) => {
-    const c = db.campaigns.find(x => x.id === req.params.id);
-    if (!c) return res.status(404).send("Not found");
-    const vs = db.variants.filter(v => v.campaignId === c.id);
-    const best = vs.reduce((m, v) => (stats(v).leads * 100 + stats(v).clicks > (m ? stats(m).leads * 100 + stats(m).clicks : -1) ? v : m), null);
-    const cards = vs.map(v => {
-        const s = stats(v), link = `${baseUrl(req)}/r/${v.slug}`;
-        return `<div class="card grid ${best && best.id === v.id && s.clicks ? "win" : ""}">
-<div><img src="/creative/${v.id}.svg" alt="ad"><br><a href="/creative/${v.id}.svg" download="ad-${v.id}.svg">Download creative</a></div>
+  const c = db.campaigns.find(x => x.id === req.params.id);
+  if (!c) return res.status(404).send(page("Not found", `<h1>Campaign not found</h1><p><a class="back" href="/">Back to campaigns</a></p>`));
+  const vs = db.variants.filter(v => v.campaignId === c.id);
+  const best = vs.reduce((m, v) => (stats(v).leads * 100 + stats(v).clicks > (m ? stats(m).leads * 100 + stats(m).clicks : -1) ? v : m), null);
+  const cl = vs.reduce((a, v) => a + stats(v).clicks, 0), ld = vs.reduce((a, v) => a + stats(v).leads, 0);
+  const cards = vs.map(v => {
+    const s = stats(v), link = `${baseUrl(req)}/r/${v.slug}`, isBest = best && best.id === v.id && s.clicks > 0;
+    const rate = s.clicks ? Math.round(s.leads / s.clicks * 100) : null;
+    const pred = v.predictedScore != null ? `<div class="m"><span>Predicted</span><div class="track"><div class="fill p" style="width:${Math.max(2, Math.min(100, v.predictedScore))}%"></div></div><b>${esc(v.predictedScore)}/100</b></div>` : "";
+    const act = `<div class="m"><span>Lead rate</span><div class="track"><div class="fill a" style="width:${rate === null ? 0 : Math.max(2, rate)}%"></div></div><b>${rate === null ? "No clicks" : rate + "%"}</b></div>`;
+    return `<article class="ad ${isBest ? "lead" : ""}">
+<div class="art"><img src="/creative/${v.id}.svg" alt="Ad image: ${esc(v.headline)}">
+<div class="tools"><a href="/creative/${v.id}.svg" download="ad-${v.id}.svg">Download image</a><button type="button" class="linkbtn" data-copy="${esc(link)}">Copy link</button><a href="${esc(link)}" target="_blank" rel="noopener">Open page</a></div></div>
+<div>
+${isBest ? `<span class="tag">Leading</span>` : ""}${v.status === "paused" ? `<span class="tag off">Paused</span>` : ""}
+<h3>${esc(v.headline)}</h3><p class="copy">${esc(v.body)}</p>
+<p class="meta">${v.offer ? `<b>${esc(v.offer)}</b> &nbsp;` : ""}Button: <b>${esc(v.cta)}</b> &nbsp; <b>${s.clicks}</b> clicks, <b>${s.leads}</b> leads</p>
+<div class="meter">${pred}${act}</div>
+${v.predictionReason ? `<p class="why">Why Claude predicted this: ${esc(v.predictionReason)}</p>` : ""}
+<div class="acts">
+<form method="post" action="/v/${v.id}"><button class="btn ghost" name="status" value="${v.status === "paused" ? "active" : "paused"}">${v.status === "paused" ? "Resume ad" : "Pause ad"}</button></form>
+<details><summary>Edit this ad</summary>
 <form method="post" action="/v/${v.id}">
 <label>Headline<input name="headline" value="${esc(v.headline)}"></label>
 <label>Body<textarea name="body" rows="3">${esc(v.body)}</textarea></label>
 <label>Offer<input name="offer" value="${esc(v.offer || "")}"></label>
-<label>Call to action<input name="cta" value="${esc(v.cta)}"></label>
-<label>Image (SVG code from Claude; leave empty to use the default template)<textarea name="svg" rows="3" style="font-family:monospace;font-size:12px">${esc(v.svg || "")}</textarea></label>
-${v.predictedScore != null ? `<p><span class="pill">Predicted ${esc(v.predictedScore)}/100</span> <small>${esc(v.predictionReason || "")}</small></p>` : ""}
-<span class="pill">${s.clicks} clicks</span><span class="pill">${s.leads} leads</span><span class="pill">${esc(v.status)}</span>
-<p><small>Tracked link: <a href="${link}" target="_blank">${link}</a></small></p>
-<button>Save</button> <button name="status" value="${v.status === "paused" ? "active" : "paused"}">${v.status === "paused" ? "Resume" : "Pause"}</button></form></div>`;
-    }).join("") || `<div class="card">No ads yet. Ask Claude to add variants.</div>`;
-    const leads = db.leads.filter(l => vs.some(v => v.id === l.variantId)).slice(-20).reverse()
-        .map(l => `<tr><td>${esc(l.name)}</td><td>${esc(l.phone)}</td><td>${esc(l.ts.slice(0, 16).replace("T", " "))}</td></tr>`).join("");
-    res.send(page(c.business, `<a href="/">← All campaigns</a><h1>${esc(c.business)}</h1><small>${esc(c.goal || "")} · Budget ₹${esc(c.budget || 0)}</small>${cards}
-<div class="card"><b>Latest leads</b><table width="100%">${leads || "<tr><td>None yet</td></tr>"}</table></div>`));
+<label>Button text<input name="cta" value="${esc(v.cta)}"></label>
+<label>Image code (SVG). Leave empty to use the default design.<textarea class="code" name="svg" rows="4">${esc(v.svg || "")}</textarea></label>
+<p style="margin-top:14px"><button class="btn">Save changes</button></p></form></details>
+</div></div></article>`;
+  }).join("") || `<div class="empty"><b>No ads yet</b>Ask Claude to add ad variants to this campaign.</div>`;
+  const names = Object.fromEntries(vs.map(v => [v.id, v.headline]));
+  const leads = db.leads.filter(l => names[l.variantId]).slice(-20).reverse()
+    .map(l => `<tr><td>${esc(l.name)}</td><td>${esc(l.phone)}</td><td>${esc(names[l.variantId])}</td><td>${esc(l.ts.slice(0, 16).replace("T", " "))}</td></tr>`).join("");
+  res.send(page(c.business, `<a class="back" href="/">All campaigns</a>
+<h1>${esc(c.business)}</h1><p class="lede">${esc(c.goal || "")}${c.budget ? `. Budget ₹${fmt(c.budget)}.` : ""}</p>
+<div class="stats"><div class="stat"><b>${vs.length}</b><span>ads</span></div><div class="stat"><b>${cl}</b><span>clicks</span></div><div class="stat"><b>${ld}</b><span>leads</span></div><div class="stat"><b>${cl ? Math.round(ld / cl * 100) : 0}%</b><span>lead rate</span></div></div>
+<h2>Ads</h2><p class="muted">Coral is what Claude predicted. Blue is what actually happened.</p>${cards}
+<h2>Latest leads</h2>${leads ? `<table><tr><th>Name</th><th>Phone</th><th>From ad</th><th>Time</th></tr>${leads}</table>` : `<p class="muted" style="margin-top:10px">No leads yet. Share a tracked link and they show up here.</p>`}`, COPY_JS));
 });
 
 app.post("/v/:id", auth, (req, res) => {
-    const v = db.variants.find(x => x.id === req.params.id);
-    if (!v) return res.status(404).send("Not found");
-    for (const k of ["headline", "body", "offer", "cta", "status"]) if (req.body[k] !== undefined) v[k] = String(req.body[k]).slice(0, 500);
-    if (req.body.svg !== undefined) v.svg = cleanSvg(req.body.svg);
-    save(); res.redirect(`/c/${v.campaignId}`);
+  const v = db.variants.find(x => x.id === req.params.id);
+  if (!v) return res.status(404).send("Not found");
+  for (const k of ["headline", "body", "offer", "cta", "status"]) if (req.body[k] !== undefined) v[k] = String(req.body[k]).slice(0, 500);
+  if (req.body.svg !== undefined) v.svg = cleanSvg(req.body.svg);
+  save(); res.redirect(`/c/${v.campaignId}`);
 });
 
 app.get("/creative/:file", (req, res) => {
-    const v = db.variants.find(x => x.id === req.params.file.replace(".svg", ""));
-    if (!v) return res.status(404).end();
-    res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-    res.type("image/svg+xml").send(creativeSvg(v, db.campaigns.find(c => c.id === v.campaignId)));
+  const v = db.variants.find(x => x.id === req.params.file.replace(".svg", ""));
+  if (!v) return res.status(404).end();
+  res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+  res.type("image/svg+xml").send(creativeSvg(v, db.campaigns.find(c => c.id === v.campaignId)));
 });
 
 // Public: tracked link + landing page (works with no login, no Claude)
+const lpPage = (v, title, inner) => {
+  const [bg, fg] = PALETTES[parseInt(v.id.slice(0, 2), 16) % PALETTES.length];
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${FONTS}<style>
+*{box-sizing:border-box}body{margin:0;background:${bg};color:${fg};font:17px/1.5 "Instrument Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.lp{min-height:100vh;display:grid;grid-template-rows:auto 1fr;max-width:1000px;margin:0 auto}
+.hero{padding:44px 24px 36px}.biz{font-weight:600;font-size:18px;margin:0 0 28px;opacity:.9}
+h1{font:800 clamp(42px,10vw,88px)/.95 "Bricolage Grotesque",sans-serif;letter-spacing:-.035em;margin:0 0 22px}
+.badge{display:inline-block;background:${fg};color:${bg};padding:8px 18px;border-radius:99px;font-weight:700;margin:0 0 18px}
+.lead{font-size:20px;max-width:34ch;margin:0}
+.sheet{background:#fff;color:#12131F;border-radius:28px 28px 0 0;padding:30px 24px 40px;align-self:end}
+.sheet h2{font:800 26px/1.1 "Bricolage Grotesque",sans-serif;letter-spacing:-.02em;margin:0 0 14px}
+.wa{display:block;text-align:center;background:#128C7E;color:#fff;text-decoration:none;font-weight:700;font-size:18px;padding:16px;border-radius:12px;margin-bottom:22px}
+label{display:block;font-weight:600;font-size:15px;margin-top:12px}
+input{width:100%;margin-top:5px;padding:14px;border:1.5px solid #D5D9E8;border-radius:10px;font:inherit}
+button{width:100%;margin-top:18px;background:#12131F;color:#fff;border:0;border-radius:12px;padding:16px;font:700 18px "Instrument Sans",sans-serif;cursor:pointer}
+button:hover{background:#2F3CF0}
+:focus-visible{outline:3px solid #2F3CF0;outline-offset:2px}
+.fine{font-size:13px;color:#5B5F77;margin:22px 0 0;text-align:center}
+@media(min-width:820px){.lp{grid-template-columns:1.15fr 1fr;grid-template-rows:none;align-items:center;gap:48px;padding:0 32px}.hero{padding:60px 0}.sheet{border-radius:28px;align-self:center;padding:34px}}
+</style></head><body><main class="lp">${inner}</main></body></html>`;
+};
 app.get("/r/:slug", (req, res) => {
-    const v = db.variants.find(x => x.slug === req.params.slug);
-    if (!v || v.status === "paused") return res.status(404).send(page("Offer ended", "<div class='card'>This offer has ended.</div>"));
-    v.clicks = (v.clicks || 0) + 1; save();
-    const c = db.campaigns.find(x => x.id === v.campaignId);
-    const wa = c.whatsapp ? `<a class="btn" href="https://wa.me/${esc(c.whatsapp.replace(/\D/g, ""))}?text=${encodeURIComponent("Hi! I saw your offer: " + v.headline)}">Chat on WhatsApp</a>` : "";
-    res.send(page(v.headline, `<div class="card"><small>${esc(c.business)}</small><h1>${esc(v.headline)}</h1>
-${v.offer ? `<p><span class="pill">${esc(v.offer)}</span></p>` : ""}<p>${esc(v.body)}</p>${wa}</div>
-<div class="card"><b>${esc(v.cta)}</b><form method="post" action="/r/${v.slug}/lead"><input name="name" placeholder="Your name" required><input name="phone" placeholder="Phone number" required><button>Send</button></form></div>`));
+  const v = db.variants.find(x => x.slug === req.params.slug);
+  if (!v || v.status === "paused") return res.status(404).send(page("Offer ended", `<h1>This offer has ended</h1><p class="lede">Ask the business for their latest deal.</p>`));
+  v.clicks = (v.clicks || 0) + 1; save();
+  const c = db.campaigns.find(x => x.id === v.campaignId);
+  const wa = c.whatsapp ? `<a class="wa" href="https://wa.me/${esc(c.whatsapp.replace(/\D/g, ""))}?text=${encodeURIComponent("Hi! I saw your offer: " + v.headline)}">Chat on WhatsApp</a>` : "";
+  res.send(lpPage(v, v.headline, `<section class="hero"><p class="biz">${esc(c.business)}</p><h1>${esc(v.headline)}</h1>${v.offer ? `<span class="badge">${esc(v.offer)}</span>` : ""}<p class="lead">${esc(v.body)}</p></section>
+<section class="sheet"><h2>${esc(v.cta)}</h2>${wa}<form method="post" action="/r/${v.slug}/lead"><label>Your name<input name="name" autocomplete="name" required></label><label>Phone number<input name="phone" type="tel" autocomplete="tel" required></label><button>Send my details</button></form><p class="fine">Page by AdLoop</p></section>`));
 });
 app.post("/r/:slug/lead", (req, res) => {
-    const v = db.variants.find(x => x.slug === req.params.slug);
-    if (!v) return res.status(404).end();
-    db.leads.push({ variantId: v.id, name: String(req.body.name || "").slice(0, 80), phone: String(req.body.phone || "").slice(0, 30), ts: new Date().toISOString() });
-    save(); res.send(page("Thanks", "<div class='card'><h1>Thank you!</h1>We'll contact you soon.</div>"));
+  const v = db.variants.find(x => x.slug === req.params.slug);
+  if (!v) return res.status(404).end();
+  const c = db.campaigns.find(x => x.id === v.campaignId);
+  const name = String(req.body.name || "").slice(0, 80);
+  db.leads.push({ variantId: v.id, name, phone: String(req.body.phone || "").slice(0, 30), ts: new Date().toISOString() });
+  save();
+  res.send(lpPage(v, "Thank you", `<section class="hero"><p class="biz">${esc(c.business)}</p><h1>Thank you, ${esc(name.split(" ")[0] || "friend")}.</h1><p class="lead">We have your details and will contact you soon.</p></section><section class="sheet"><h2>What happens next</h2><p>${esc(c.business)} will call or message you on the number you gave.</p><p class="fine">Page by AdLoop</p></section>`));
 });
 
 // ---------- MCP (Claude connects here) ----------
 function buildMcp(req) {
-    const s = new McpServer({ name: "adloop", version: "1.0.0" });
-    const out = o => ({ content: [{ type: "text", text: JSON.stringify(o, null, 2) }] });
-    s.tool("create_campaign", "Create an ad campaign for a small business. Returns campaign_id.",
-        { business: z.string(), goal: z.string(), budget: z.number().optional(), whatsapp: z.string().optional().describe("Business WhatsApp number with country code") },
-        async a => { const c = { id: id(), ...a, created: new Date().toISOString() }; db.campaigns.push(c); save(); return out({ campaign_id: c.id, edit_url: `${baseUrl(req)}/c/${c.id}` }); });
-    s.tool("add_ad_variant", "Add one ad variant to a campaign. Design the ad image yourself and pass it as image_svg (a complete 1080x1080 <svg> with viewBox, text, shapes and colours; no scripts, no external images or fonts). Also give predicted_score (0-100, how likely this ad is to get leads) and prediction_reason. The app stores them and adds a tracked link and landing page.",
-        {
-            campaign_id: z.string(), headline: z.string().max(80), body: z.string().max(220), cta: z.string().max(30), offer: z.string().max(40).optional(),
-            image_svg: z.string().max(30000).optional(), predicted_score: z.number().min(0).max(100).optional(), prediction_reason: z.string().max(300).optional()
-        },
-        async a => {
-            const c = db.campaigns.find(x => x.id === a.campaign_id); if (!c) return out({ error: "campaign not found" });
-            const v = {
-                id: id(8), slug: id(5), campaignId: c.id, headline: a.headline, body: a.body, cta: a.cta, offer: a.offer || "", status: "active", clicks: 0,
-                svg: cleanSvg(a.image_svg), predictedScore: a.predicted_score ?? null, predictionReason: a.prediction_reason || ""
-            };
-            db.variants.push(v); save();
-            return out({ variant_id: v.id, tracked_link: `${baseUrl(req)}/r/${v.slug}`, creative_url: `${baseUrl(req)}/creative/${v.id}.svg`, edit_url: `${baseUrl(req)}/c/${c.id}` });
-        });
-    s.tool("get_results", "Get clicks and leads per variant so you can write better ads next time.",
-        { campaign_id: z.string() },
-        async a => out(db.variants.filter(v => v.campaignId === a.campaign_id).map(v => ({ variant_id: v.id, headline: v.headline, status: v.status, predicted_score: v.predictedScore, prediction_reason: v.predictionReason, ...stats(v) }))));
-    s.tool("update_variant", "Edit or pause/resume an existing ad variant.",
-        { variant_id: z.string(), headline: z.string().optional(), body: z.string().optional(), cta: z.string().optional(), offer: z.string().optional(), status: z.enum(["active", "paused"]).optional(), image_svg: z.string().max(30000).optional() },
-        async ({ variant_id, image_svg, ...f }) => {
-            const v = db.variants.find(x => x.id === variant_id); if (!v) return out({ error: "variant not found" });
-            if (image_svg !== undefined) v.svg = cleanSvg(image_svg);
-            Object.assign(v, Object.fromEntries(Object.entries(f).filter(([, x]) => x !== undefined))); save(); return out({ ok: true, variant: v });
-        });
-    return s;
+  const s = new McpServer({ name: "adloop", version: "1.0.0" });
+  const out = o => ({ content: [{ type: "text", text: JSON.stringify(o, null, 2) }] });
+  s.tool("create_campaign", "Create an ad campaign for a small business. Returns campaign_id.",
+    { business: z.string(), goal: z.string(), budget: z.number().optional(), whatsapp: z.string().optional().describe("Business WhatsApp number with country code") },
+    async a => { const c = { id: id(), ...a, created: new Date().toISOString() }; db.campaigns.push(c); save(); return out({ campaign_id: c.id, edit_url: `${baseUrl(req)}/c/${c.id}` }); });
+  s.tool("add_ad_variant", "Add one ad variant to a campaign. Design the ad image yourself and pass it as image_svg (a complete 1080x1080 <svg> with viewBox, text, shapes and colours; no scripts, no external images or fonts). Also give predicted_score (0-100, how likely this ad is to get leads) and prediction_reason. The app stores them and adds a tracked link and landing page.",
+    { campaign_id: z.string(), headline: z.string().max(80), body: z.string().max(220), cta: z.string().max(30), offer: z.string().max(40).optional(),
+      image_svg: z.string().max(30000).optional(), predicted_score: z.number().min(0).max(100).optional(), prediction_reason: z.string().max(300).optional() },
+    async a => {
+      const c = db.campaigns.find(x => x.id === a.campaign_id); if (!c) return out({ error: "campaign not found" });
+      const v = { id: id(8), slug: id(5), campaignId: c.id, headline: a.headline, body: a.body, cta: a.cta, offer: a.offer || "", status: "active", clicks: 0,
+        svg: cleanSvg(a.image_svg), predictedScore: a.predicted_score ?? null, predictionReason: a.prediction_reason || "" };
+      db.variants.push(v); save();
+      return out({ variant_id: v.id, tracked_link: `${baseUrl(req)}/r/${v.slug}`, creative_url: `${baseUrl(req)}/creative/${v.id}.svg`, edit_url: `${baseUrl(req)}/c/${c.id}` });
+    });
+  s.tool("get_results", "Get clicks and leads per variant so you can write better ads next time.",
+    { campaign_id: z.string() },
+    async a => out(db.variants.filter(v => v.campaignId === a.campaign_id).map(v => ({ variant_id: v.id, headline: v.headline, status: v.status, predicted_score: v.predictedScore, prediction_reason: v.predictionReason, ...stats(v) }))));
+  s.tool("update_variant", "Edit or pause/resume an existing ad variant.",
+    { variant_id: z.string(), headline: z.string().optional(), body: z.string().optional(), cta: z.string().optional(), offer: z.string().optional(), status: z.enum(["active", "paused"]).optional(), image_svg: z.string().max(30000).optional() },
+    async ({ variant_id, image_svg, ...f }) => { const v = db.variants.find(x => x.id === variant_id); if (!v) return out({ error: "variant not found" });
+      if (image_svg !== undefined) v.svg = cleanSvg(image_svg);
+      Object.assign(v, Object.fromEntries(Object.entries(f).filter(([, x]) => x !== undefined))); save(); return out({ ok: true, variant: v }); });
+  return s;
 }
 app.post("/mcp/:key", async (req, res) => {
-    if (req.params.key !== MCP_KEY) return res.status(401).json({ error: "bad key" });
-    const server = buildMcp(req);
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    res.on("close", () => { transport.close(); server.close(); });
-    await server.connect(transport);
-    await transport.handleRequest(req, res, req.body);
+  if (req.params.key !== MCP_KEY) return res.status(401).json({ error: "bad key" });
+  const server = buildMcp(req);
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  res.on("close", () => { transport.close(); server.close(); });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, req.body);
 });
 app.get("/mcp/:key", (req, res) => res.status(405).json({ error: "Use POST" }));
 
