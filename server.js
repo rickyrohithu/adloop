@@ -1,30 +1,24 @@
 // AdLoop: Claude writes the ads (via MCP). This app stores, edits, tracks and serves them.
 // There is NO AI in this file: no model calls, no AI keys.
 import express from "express";
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import * as store from "./store.js";
 
 const PORT = process.env.PORT || 3000;
-const ADMIN_USER = process.env.ADMIN_USER || "demo";
-const ADMIN_PASS = process.env.ADMIN_PASS || "demo123";
-const MCP_KEY = process.env.MCP_KEY || "adloop-demo-key";
-const DATA_FILE = process.env.DATA_FILE || path.join(process.cwd(), "data.json");
+// Legacy single-key MCP access. New accounts get their own key from the dashboard.
+const MCP_KEY = process.env.MCP_KEY || "";
+const MCP_USER_EMAIL = (process.env.MCP_USER_EMAIL || "").trim().toLowerCase();
 
-// ---------- tiny JSON store ----------
-let db = { campaigns: [], variants: [], leads: [] };
-try { db = JSON.parse(fs.readFileSync(DATA_FILE, "utf8")); } catch {}
-const save = () => fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2));
 const id = (n = 6) => crypto.randomBytes(n).toString("hex").slice(0, n);
 const esc = (s = "") => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const baseUrl = req => process.env.BASE_URL || `${req.headers["x-forwarded-proto"] || req.protocol}://${req.get("host")}`;
+const baseUrl = req => process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || `${req.headers["x-forwarded-proto"] || req.protocol}://${req.get("host")}`;
 
-const stats = v => ({
+const stats = (v, leads) => ({
   clicks: v.clicks || 0,
-  leads: db.leads.filter(l => l.variantId === v.id).length,
+  leads: leads.filter(l => l.variantId === v.id).length,
 });
 
 // ---------- landing page content (Claude sends it, the owner can edit it) ----------
@@ -154,10 +148,43 @@ td,th{padding:11px 12px 11px 0;border-bottom:1px solid var(--line);vertical-alig
  .ad{grid-template-columns:1fr;gap:16px}.art{max-width:320px}
  .row{grid-template-columns:repeat(4,1fr)}.rname{grid-column:1/-1}
  .stat b{font-size:36px}.m{grid-template-columns:80px 1fr 70px}.top .muted{display:none}
-}`;
-const page = (title, body, script = "") => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${FONTS}<style>${css}</style></head><body><div class="w">
-<header class="top"><a class="mark" href="/"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8.5" fill="none" stroke="#2F3CF0" stroke-width="3.5"/><circle cx="19" cy="15" r="8.5" fill="none" stroke="#FF5C7C" stroke-width="3.5"/></svg>AdLoop</a><span class="muted">Claude writes the ads. You run them.</span></header>
+}
+.who{display:flex;align-items:center;gap:14px;font-size:14px}
+.who form{margin:0}
+.authwrap{min-height:68vh;display:grid;place-items:center;padding:26px 0}
+.authcard{width:100%;max-width:440px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:30px;box-shadow:0 22px 60px -34px rgba(18,19,31,.45)}
+.authcard h1{font-size:34px;margin:0 0 8px}
+.authcard .lede{font-size:16px;margin-bottom:20px}
+.authcard .btn{display:block;width:100%;margin-top:20px;text-align:center}
+.authalt{margin:18px 0 0;font-size:15px;color:var(--muted);text-align:center}
+.authalt a{color:var(--blue);font-weight:600}
+.err{background:#FFE9EE;color:#A3123B;border:1px solid #FFC2D1;border-radius:10px;padding:10px 12px;font-size:15px;margin:0 0 10px}
+.mcp{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;max-width:680px}
+.mcp code{font:13px/1.4 ui-monospace,Menlo,monospace;word-break:break-all;flex:1 1 320px}
+.mcp .linkbtn{font-size:14px}
+`;
+const page = (title, body, script = "", user = null) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${FONTS}<style>${css}</style></head><body><div class="w">
+<header class="top"><a class="mark" href="/"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8.5" fill="none" stroke="#2F3CF0" stroke-width="3.5"/><circle cx="19" cy="15" r="8.5" fill="none" stroke="#FF5C7C" stroke-width="3.5"/></svg>AdLoop</a>${user ? `<span class="who"><span class="muted">${esc(user.email)}</span><form method="post" action="/logout"><button class="linkbtn">Log out</button></form></span>` : `<span class="muted">Claude writes the ads. You run them.</span>`}</header>
 ${body}</div><script>${script}</script></body></html>`;
+
+function authPage(kind, { error = "", values = {} } = {}) {
+  const isSignup = kind === "signup";
+  const next = values.next ? `<input type="hidden" name="next" value="${esc(values.next)}">` : "";
+  return page(isSignup ? "Create your account" : "Log in", `<div class="authwrap"><div class="authcard">
+<h1>${isSignup ? "Create your account" : "Welcome back"}</h1>
+<p class="lede">${isSignup ? "Your campaigns, ads and leads stay private to your account." : "Log in to see your campaigns, ads and leads."}</p>
+${error ? `<p class="err" role="alert">${esc(error)}</p>` : ""}
+<form method="post" action="${isSignup ? "/signup" : "/login"}">
+${next}
+${isSignup ? `<label>Name<input name="name" autocomplete="name" required value="${esc(values.name || "")}"></label>` : ""}
+<label>Email<input type="email" name="email" autocomplete="email" required value="${esc(values.email || "")}"></label>
+<label>Password<input type="password" name="password" autocomplete="${isSignup ? "new-password" : "current-password"}" minlength="${isSignup ? 8 : 1}" required></label>
+${isSignup ? `<label>Confirm password<input type="password" name="confirm" autocomplete="new-password" minlength="8" required></label>` : ""}
+<button class="btn">${isSignup ? "Create account" : "Log in"}</button>
+</form>
+<p class="authalt">${isSignup ? `Already have an account? <a href="/login">Log in</a>` : `New here? <a href="/signup">Create an account</a>`}</p>
+</div></div>`);
+}
 const PHOTO_JS = `document.addEventListener('change',function(e){var f=e.target;if(!f.matches||!f.matches('input[type=file][data-photo]'))return;var file=f.files[0];if(!file)return;var img=new Image();img.onload=function(){var s=Math.min(1,1200/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);f.form.querySelector('[name=photo_new]').value=c.toDataURL('image/jpeg',.78);f.nextElementSibling.textContent='Photo ready. Click Save changes.'};img.src=URL.createObjectURL(file)});`;
 const COPY_JS = `document.addEventListener('click',function(e){var b=e.target.closest('[data-copy]');if(!b)return;navigator.clipboard.writeText(b.dataset.copy).then(function(){var t=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=t},1400)})})`;
 
@@ -167,37 +194,175 @@ app.set("trust proxy", true);
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 
-const auth = (req, res, next) => {
-  const [u, p] = Buffer.from((req.headers.authorization || "").split(" ")[1] || "", "base64").toString().split(":");
-  if (u === ADMIN_USER && p === ADMIN_PASS) return next();
-  res.set("WWW-Authenticate", 'Basic realm="AdLoop"').status(401).send("Login required");
+const ah = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+// ---------- accounts ----------
+const COOKIE_NAME = "adloop_session";
+const SESSION_SECONDS = 60 * 60 * 24 * 30;
+
+const hashPassword = password => {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `scrypt:${salt}:${hash}`;
 };
 
+const verifyPassword = (password, stored) => {
+  const [scheme, salt, hash] = String(stored || "").split(":");
+  if (scheme !== "scrypt" || !salt || !hash) return false;
+  const known = Buffer.from(hash, "hex");
+  const test = crypto.scryptSync(password, salt, 64);
+  return test.length === known.length && crypto.timingSafeEqual(test, known);
+};
+
+const parseCookies = req => {
+  const out = {};
+  for (const part of String(req.headers.cookie || "").split(";")) {
+    const i = part.indexOf("=");
+    if (i < 0) continue;
+    const key = part.slice(0, i).trim();
+    if (!key) continue;
+    try { out[key] = decodeURIComponent(part.slice(i + 1)); }
+    catch { out[key] = part.slice(i + 1); }
+  }
+  return out;
+};
+
+const cookieAttrs = () => (process.env.VERCEL || process.env.NODE_ENV === "production" ? "; Secure" : "");
+const setSessionCookie = (res, sessionId) =>
+  res.append("Set-Cookie", `${COOKIE_NAME}=${sessionId}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_SECONDS}${cookieAttrs()}`);
+const clearSessionCookie = res =>
+  res.append("Set-Cookie", `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${cookieAttrs()}`);
+
+const startSession = async userId => {
+  const sessionId = crypto.randomBytes(32).toString("hex");
+  await store.createSession({ id: sessionId, userId, expiresAt: new Date(Date.now() + SESSION_SECONDS * 1000) });
+  return sessionId;
+};
+
+const safeNext = value => (typeof value === "string" && /^\/(?!\/)[^\\\s]*$/.test(value) ? value : "/");
+
+app.use(ah(async (req, res, next) => {
+  req.user = null;
+  req.sessionId = null;
+  const sessionId = parseCookies(req)[COOKIE_NAME];
+  if (!sessionId) return next();
+  const session = await store.findSession(sessionId);
+  if (!session) return next();
+  if (new Date(session.expiresAt).getTime() <= Date.now()) {
+    await store.deleteSession(sessionId);
+    return next();
+  }
+  req.user = session.user;
+  req.sessionId = sessionId;
+  next();
+}));
+
+const requireAuth = (req, res, next) => {
+  if (req.user) return next();
+  const nextUrl = req.originalUrl && req.originalUrl !== "/" ? `?next=${encodeURIComponent(req.originalUrl)}` : "";
+  res.redirect(`/login${nextUrl}`);
+};
+
+app.get("/signup", (req, res) => {
+  if (req.user) return res.redirect("/");
+  res.send(authPage("signup"));
+});
+
+app.post("/signup", ah(async (req, res) => {
+  if (req.user) return res.redirect("/");
+  const name = String(req.body.name || "").trim().slice(0, 80);
+  const email = String(req.body.email || "").trim().toLowerCase().slice(0, 200);
+  const password = String(req.body.password || "");
+  const confirm = String(req.body.confirm || "");
+  const values = { name, email, next: safeNext(req.body.next) };
+  const fail = (status, error) => res.status(status).send(authPage("signup", { error, values }));
+
+  if (!name) return fail(400, "Please enter your name.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(400, "Please enter a valid email address.");
+  if (password.length < 8) return fail(400, "Your password needs at least 8 characters.");
+  if (password.length > 200) return fail(400, "That password is too long.");
+  if (password !== confirm) return fail(400, "The two passwords do not match.");
+  if (await store.findUserByEmail(email)) return fail(409, "An account with that email already exists. Try logging in instead.");
+
+  let user;
+  try {
+    user = await store.createUser({ id: id(12), name, email, passwordHash: hashPassword(password) });
+  } catch (err) {
+    if (err && (err.code === "23505" || /unique/i.test(err.message || ""))) {
+      return fail(409, "An account with that email already exists. Try logging in instead.");
+    }
+    throw err;
+  }
+
+  const sessionId = await startSession(user.id);
+  setSessionCookie(res, sessionId);
+  res.redirect(safeNext(req.body.next));
+}));
+
+app.get("/login", (req, res) => {
+  if (req.user) return res.redirect(safeNext(req.query.next));
+  res.send(authPage("login", { values: { next: safeNext(req.query.next) } }));
+});
+
+app.post("/login", ah(async (req, res) => {
+  if (req.user) return res.redirect("/");
+  const email = String(req.body.email || "").trim().toLowerCase().slice(0, 200);
+  const password = String(req.body.password || "");
+  const values = { email, next: safeNext(req.body.next) };
+  const user = await store.findUserByEmail(email);
+
+  if (!user || !verifyPassword(password, user.passwordHash)) {
+    return res.status(401).send(authPage("login", { error: "Email or password is incorrect.", values }));
+  }
+
+  await store.deleteExpiredSessions();
+  const sessionId = await startSession(user.id);
+  setSessionCookie(res, sessionId);
+  res.redirect(safeNext(req.body.next));
+}));
+
+app.post("/logout", ah(async (req, res) => {
+  if (req.sessionId) await store.deleteSession(req.sessionId);
+  clearSessionCookie(res);
+  res.redirect("/login");
+}));
+
 // Dashboard
-app.get("/", auth, (req, res) => {
-  const all = db.variants.map(stats);
-  const clicks = all.reduce((a, s) => a + s.clicks, 0), leads = all.reduce((a, s) => a + s.leads, 0);
-  const rate = clicks ? Math.round(leads / clicks * 100) : 0;
-  const rows = db.campaigns.slice().reverse().map(c => {
-    const vs = db.variants.filter(v => v.campaignId === c.id);
-    const cl = vs.reduce((a, v) => a + stats(v).clicks, 0), ld = vs.reduce((a, v) => a + stats(v).leads, 0);
+app.get("/", requireAuth, ah(async (req, res) => {
+  const [campaigns, variants, leads, mcpKey] = await Promise.all([
+    store.listCampaigns(req.user.id),
+    store.listVariants(req.user.id),
+    store.listLeads(req.user.id),
+    store.ensureMcpKey(req.user.id),
+  ]);
+  const all = variants.map(v => stats(v, leads));
+  const clicks = all.reduce((a, s) => a + s.clicks, 0), leadCount = all.reduce((a, s) => a + s.leads, 0);
+  const rate = clicks ? Math.round(leadCount / clicks * 100) : 0;
+  const rows = campaigns.slice().reverse().map(c => {
+    const vs = variants.filter(v => v.campaignId === c.id);
+    const cl = vs.reduce((a, v) => a + stats(v, leads).clicks, 0), ld = vs.reduce((a, v) => a + stats(v, leads).leads, 0);
     return `<a class="row" href="/c/${c.id}"><span class="rname"><b>${esc(c.business)}</b><small>${esc(c.goal || "")}</small></span>
 <span class="rnum"><b>${vs.length}</b><small>ads</small></span><span class="rnum"><b>${cl}</b><small>clicks</small></span><span class="rnum"><b>${ld}</b><small>leads</small></span><span class="rnum"><b>₹${fmt(c.budget)}</b><small>budget</small></span></a>`;
   }).join("") || `<div class="empty"><b>No campaigns yet</b>Open Claude and ask for one, for example "Make a Christmas campaign for my bakery with 4 ads." It appears here as soon as Claude sends it.</div>`;
+  const mcpUrl = `${baseUrl(req)}/mcp/${mcpKey}`;
   res.send(page("AdLoop", `<h1>Campaigns</h1>
-<div class="stats"><div class="stat"><b>${fmt(db.campaigns.length)}</b><span>campaigns</span></div><div class="stat"><b>${fmt(clicks)}</b><span>clicks</span></div><div class="stat"><b>${fmt(leads)}</b><span>leads</span></div><div class="stat"><b>${rate}%</b><span>of clicks became leads</span></div></div>
-<div>${rows}</div>`));
-});
+<div class="stats"><div class="stat"><b>${fmt(campaigns.length)}</b><span>campaigns</span></div><div class="stat"><b>${fmt(clicks)}</b><span>clicks</span></div><div class="stat"><b>${fmt(leadCount)}</b><span>leads</span></div><div class="stat"><b>${rate}%</b><span>of clicks became leads</span></div></div>
+<h2>Connect Claude</h2>
+<p class="muted">Add this URL as a custom connector in Claude. It is private to your account.</p>
+<div class="mcp"><code>${esc(mcpUrl)}</code><button type="button" class="linkbtn" data-copy="${esc(mcpUrl)}">Copy</button></div>
+<div>${rows}</div>`, COPY_JS, req.user));
+}));
 
 // Campaign editor + results
-app.get("/c/:id", auth, (req, res) => {
-  const c = db.campaigns.find(x => x.id === req.params.id);
-  if (!c) return res.status(404).send(page("Not found", `<h1>Campaign not found</h1><p><a class="back" href="/">Back to campaigns</a></p>`));
-  const vs = db.variants.filter(v => v.campaignId === c.id);
-  const best = vs.reduce((m, v) => (stats(v).leads * 100 + stats(v).clicks > (m ? stats(m).leads * 100 + stats(m).clicks : -1) ? v : m), null);
-  const cl = vs.reduce((a, v) => a + stats(v).clicks, 0), ld = vs.reduce((a, v) => a + stats(v).leads, 0);
+app.get("/c/:id", requireAuth, ah(async (req, res) => {
+  const c = await store.getCampaign(req.user.id, req.params.id);
+  if (!c) return res.status(404).send(page("Not found", `<h1>Campaign not found</h1><p><a class="back" href="/">Back to campaigns</a></p>`, "", req.user));
+  const vs = await store.listVariants(req.user.id, c.id);
+  const allLeads = await store.listLeads(req.user.id);
+  const best = vs.reduce((m, v) => (stats(v, allLeads).leads * 100 + stats(v, allLeads).clicks > (m ? stats(m, allLeads).leads * 100 + stats(m, allLeads).clicks : -1) ? v : m), null);
+  const cl = vs.reduce((a, v) => a + stats(v, allLeads).clicks, 0), ld = vs.reduce((a, v) => a + stats(v, allLeads).leads, 0);
   const cards = vs.map(v => {
-    const pg = v.page || cleanPage({}), s = stats(v), link = `${baseUrl(req)}/r/${v.slug}`, isBest = best && best.id === v.id && s.clicks > 0;
+    const pg = v.page || cleanPage({}), s = stats(v, allLeads), link = `${baseUrl(req)}/r/${v.slug}`, isBest = best && best.id === v.id && s.clicks > 0;
     const rate = s.clicks ? Math.round(s.leads / s.clicks * 100) : null;
     const pred = v.predictedScore != null ? `<div class="m"><span>Predicted</span><div class="track"><div class="fill p" style="width:${Math.max(2, Math.min(100, v.predictedScore))}%"></div></div><b>${esc(v.predictedScore)}/100</b></div>` : "";
     const act = `<div class="m"><span>Lead rate</span><div class="track"><div class="fill a" style="width:${rate === null ? 0 : Math.max(2, rate)}%"></div></div><b>${rate === null ? "No clicks" : rate + "%"}</b></div>`;
@@ -234,7 +399,7 @@ ${v.photo ? `<label style="font-weight:500"><input type="checkbox" name="photo_r
 </div></div></article>`;
   }).join("") || `<div class="empty"><b>No ads yet</b>Ask Claude to add ad variants to this campaign.</div>`;
   const names = Object.fromEntries(vs.map(v => [v.id, v.headline]));
-  const leads = db.leads.filter(l => names[l.variantId]).slice(-20).reverse()
+  const leadRows = allLeads.filter(l => names[l.variantId]).slice(-20).reverse()
     .map(l => `<tr><td>${esc(l.name)}</td><td>${esc(l.phone)}</td><td>${esc(names[l.variantId])}</td><td>${esc(l.ts.slice(0, 16).replace("T", " "))}</td></tr>`).join("");
   res.send(page(c.business, `<a class="back" href="/">All campaigns</a>
 <h1>${esc(c.business)}</h1><p class="lede">${esc(c.goal || "")}${c.budget ? `. Budget ₹${fmt(c.budget)}.` : ""}</p>
@@ -242,26 +407,29 @@ ${v.photo ? `<label style="font-weight:500"><input type="checkbox" name="photo_r
 <div class="ig"><button class="igbtn" disabled aria-disabled="true" title="Coming soon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>Connect Instagram<span class="soon">Coming soon</span></button>
 <p class="note">For now, download your image and post it yourself. Run paid ads in <b>Meta Ads Manager</b> (or the Meta Business Suite app), then come back here to see which ad brought leads.</p></div>
 <h2>Ads</h2><p class="muted">Coral is what Claude predicted. Blue is what actually happened.</p>${cards}
-<h2>Latest leads</h2>${leads ? `<table><tr><th>Name</th><th>Phone</th><th>From ad</th><th>Time</th></tr>${leads}</table>` : `<p class="muted" style="margin-top:10px">No leads yet. Share a tracked link and they show up here.</p>`}`, COPY_JS + PHOTO_JS));
-});
+<h2>Latest leads</h2>${leadRows ? `<table><tr><th>Name</th><th>Phone</th><th>From ad</th><th>Time</th></tr>${leadRows}</table>` : `<p class="muted" style="margin-top:10px">No leads yet. Share a tracked link and they show up here.</p>`}`, COPY_JS + PHOTO_JS, req.user));
+}));
 
-app.post("/v/:id", auth, (req, res) => {
-  const v = db.variants.find(x => x.id === req.params.id);
+app.post("/v/:id", requireAuth, ah(async (req, res) => {
+  const v = await store.getVariant(req.user.id, req.params.id);
   if (!v) return res.status(404).send("Not found");
-  for (const k of ["headline", "body", "offer", "cta", "status"]) if (req.body[k] !== undefined) v[k] = String(req.body[k]).slice(0, 500);
-  if (req.body.svg !== undefined) v.svg = cleanSvg(req.body.svg);
-  if (req.body.page_form) v.page = pageFromForm(req.body);
-  if (req.body.photo_remove) v.photo = "";
-  else if (req.body.photo_new) { const p = cleanPhoto(req.body.photo_new); if (p) { v.photo = p; v.photoAt = Date.now(); } }
-  save(); res.redirect(`/c/${v.campaignId}`);
-});
+  const patch = {};
+  for (const k of ["headline", "body", "offer", "cta", "status"]) if (req.body[k] !== undefined) patch[k] = String(req.body[k]).slice(0, 500);
+  if (req.body.svg !== undefined) patch.svg = cleanSvg(req.body.svg);
+  if (req.body.page_form) patch.page = pageFromForm(req.body);
+  if (req.body.photo_remove) patch.photo = "";
+  else if (req.body.photo_new) { const p = cleanPhoto(req.body.photo_new); if (p) { patch.photo = p; patch.photoAt = Date.now(); } }
+  await store.updateVariant(req.user.id, v.id, patch);
+  res.redirect(`/c/${v.campaignId}`);
+}));
 
-app.get("/creative/:file", (req, res) => {
-  const v = db.variants.find(x => x.id === req.params.file.replace(".svg", ""));
+app.get("/creative/:file", ah(async (req, res) => {
+  const v = await store.getVariantById(req.params.file.replace(".svg", ""));
   if (!v) return res.status(404).end();
+  const c = await store.getCampaignById(v.campaignId);
   res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-  res.type("image/svg+xml").send(creativeSvg(v, db.campaigns.find(c => c.id === v.campaignId)));
-});
+  res.type("image/svg+xml").send(creativeSvg(v, c));
+}));
 
 // Public: tracked link + landing page (works with no login, no Claude)
 function shell(req, v, title, inner, desc = "") {
@@ -328,16 +496,18 @@ button.go{width:100%;margin-top:18px;background:var(--ink);color:#fff;border:0;b
 </style></head><body>${inner}</body></html>`;
 }
 const waLink = (c, text) => c.whatsapp ? `https://wa.me/${esc(String(c.whatsapp).replace(/\D/g, ""))}?text=${encodeURIComponent(text)}` : "";
-app.get("/photo/:id", (req, res) => {
-  const v = db.variants.find(x => x.id === req.params.id);
+app.get("/photo/:id", ah(async (req, res) => {
+  const v = await store.getVariantById(req.params.id);
   if (!v || !v.photo) return res.status(404).end();
   res.set("Cache-Control", "public, max-age=300").type("image/jpeg").send(Buffer.from(v.photo.split(",")[1], "base64"));
-});
-app.get("/r/:slug", (req, res) => {
-  const v = db.variants.find(x => x.slug === req.params.slug);
+}));
+app.get("/r/:slug", ah(async (req, res) => {
+  const v = await store.getVariantBySlug(req.params.slug);
   if (!v || v.status === "paused") return res.status(404).send(page("Offer ended", `<h1>This offer has ended</h1><p class="lede">Ask the business for their latest deal.</p>`));
-  v.clicks = (v.clicks || 0) + 1; save();
-  const c = db.campaigns.find(x => x.id === v.campaignId), pg = v.page || cleanPage({});
+  await store.incrementClicks(v.id);
+  const c = await store.getCampaignById(v.campaignId);
+  if (!c) return res.status(404).send(page("Offer ended", `<h1>This offer has ended</h1><p class="lede">Ask the business for their latest deal.</p>`));
+  const pg = v.page || cleanPage({});
   const wa = waLink(c, "Hi! I saw your offer: " + v.headline);
   const rep = pg.highlights.length ? Array(Math.ceil(10 / pg.highlights.length)).fill(pg.highlights).flat() : [];
   const mq = rep.length ? `<div class="mq" aria-hidden="true"><div>${rep.map(h => `<span>${esc(h)}</span>`).join("")}${rep.map(h => `<span>${esc(h)}</span>`).join("")}</div></div>` : "";
@@ -356,54 +526,86 @@ ${mq}${info}
 <div class="card"><form method="post" action="/r/${v.slug}/lead"><label>Your name<input name="name" autocomplete="name" required></label><label>Phone number<input name="phone" type="tel" autocomplete="tel" required></label><button class="go">Send my details</button></form>${wa ? `<a class="wa" href="${wa}">Or chat on WhatsApp</a>` : ""}</div></div></section>
 ${faq}${where}<div class="foot">Page by AdLoop</div>
 <nav class="stick"><a href="#get">${esc(v.cta)}</a>${wa ? `<a class="w" href="${wa}">WhatsApp</a>` : ""}</nav>`, v.body));
-});
-app.post("/r/:slug/lead", (req, res) => {
-  const v = db.variants.find(x => x.slug === req.params.slug);
+}));
+app.post("/r/:slug/lead", ah(async (req, res) => {
+  const v = await store.getVariantBySlug(req.params.slug);
   if (!v) return res.status(404).end();
-  const c = db.campaigns.find(x => x.id === v.campaignId);
+  const c = await store.getCampaignById(v.campaignId);
+  if (!c) return res.status(404).end();
   const name = String(req.body.name || "").slice(0, 80);
-  db.leads.push({ variantId: v.id, name, phone: String(req.body.phone || "").slice(0, 30), ts: new Date().toISOString() });
-  save();
+  await store.createLead({ id: id(10), variantId: v.id, userId: v.userId, name, phone: String(req.body.phone || "").slice(0, 30), ts: new Date() });
   const wa = waLink(c, "Hi! I just sent my details: " + v.headline);
   res.send(shell(req, v, "Thank you", `<section class="hero thanks"><div class="in"><h1>Thank you, ${esc(name.split(" ")[0] || "friend")}.</h1><p class="lead">${esc(c.business)} has your details and will contact you soon.</p>${wa ? `<div class="cta"><a class="btn1" href="${wa}">Chat on WhatsApp now</a></div>` : ""}</div></section><div class="foot">Page by AdLoop</div>`, "Thank you"));
-});
+}));
 
 // ---------- MCP (Claude connects here) ----------
-function buildMcp(req) {
+function buildMcp(req, user) {
   const s = new McpServer({ name: "adloop", version: "1.0.0" });
   const out = o => ({ content: [{ type: "text", text: JSON.stringify(o, null, 2) }] });
   s.tool("create_campaign", "Create an ad campaign for a small business. Returns campaign_id.",
     { business: z.string(), goal: z.string(), budget: z.number().optional(), whatsapp: z.string().optional().describe("Business WhatsApp number with country code") },
-    async a => { const c = { id: id(), ...a, created: new Date().toISOString() }; db.campaigns.push(c); save(); return out({ campaign_id: c.id, edit_url: `${baseUrl(req)}/c/${c.id}` }); });
+    async a => {
+      const c = await store.createCampaign(user.id, {
+        id: id(), business: a.business, goal: a.goal, budget: a.budget, whatsapp: a.whatsapp || "", created: new Date(),
+      });
+      return out({ campaign_id: c.id, edit_url: `${baseUrl(req)}/c/${c.id}` });
+    });
   s.tool("add_ad_variant", "Add one ad variant with its own landing page. Fill `page` with real details the owner gave you: menu items and prices, a deadline, address, hours, how to order, FAQs. NEVER invent prices, addresses, reviews, awards or claims; leave a field out if the owner did not say. Also give predicted_score (0-100, how likely this ad is to get leads) and prediction_reason. image_svg is optional and should be skipped unless the owner asks for a drawn image. The app hosts the page, adds a tracked link and counts clicks and leads.",
     { campaign_id: z.string(), headline: z.string().max(80), body: z.string().max(220), cta: z.string().max(30), offer: z.string().max(40).optional(),
       image_svg: z.string().max(30000).optional(), page: PAGE_SCHEMA, predicted_score: z.number().min(0).max(100).optional(), prediction_reason: z.string().max(300).optional() },
     async a => {
-      const c = db.campaigns.find(x => x.id === a.campaign_id); if (!c) return out({ error: "campaign not found" });
-      const v = { id: id(8), slug: id(5), campaignId: c.id, headline: a.headline, body: a.body, cta: a.cta, offer: a.offer || "", status: "active", clicks: 0,
-        svg: cleanSvg(a.image_svg), page: cleanPage(a.page || {}), predictedScore: a.predicted_score ?? null, predictionReason: a.prediction_reason || "" };
-      db.variants.push(v); save();
+      const c = await store.getCampaign(user.id, a.campaign_id);
+      if (!c) return out({ error: "campaign not found" });
+      const v = await store.createVariant(user.id, {
+        id: id(8), slug: id(5), campaignId: c.id, headline: a.headline, body: a.body, cta: a.cta,
+        offer: a.offer || "", status: "active", clicks: 0, svg: cleanSvg(a.image_svg),
+        page: cleanPage(a.page || {}), predictedScore: a.predicted_score ?? null, predictionReason: a.prediction_reason || "",
+      });
       return out({ variant_id: v.id, tracked_link: `${baseUrl(req)}/r/${v.slug}`, creative_url: `${baseUrl(req)}/creative/${v.id}.svg`, edit_url: `${baseUrl(req)}/c/${c.id}` });
     });
   s.tool("get_results", "Get clicks and leads per variant so you can write better ads next time.",
     { campaign_id: z.string() },
-    async a => out(db.variants.filter(v => v.campaignId === a.campaign_id).map(v => ({ variant_id: v.id, headline: v.headline, status: v.status, predicted_score: v.predictedScore, prediction_reason: v.predictionReason, ...stats(v) }))));
+    async a => {
+      const [variants, leads] = await Promise.all([
+        store.listVariants(user.id, a.campaign_id),
+        store.listLeads(user.id),
+      ]);
+      return out(variants.map(v => ({ variant_id: v.id, headline: v.headline, status: v.status, predicted_score: v.predictedScore, prediction_reason: v.predictionReason, ...stats(v, leads) })));
+    });
   s.tool("update_variant", "Edit or pause/resume an existing ad variant.",
     { variant_id: z.string(), headline: z.string().optional(), body: z.string().optional(), cta: z.string().optional(), offer: z.string().optional(), status: z.enum(["active", "paused"]).optional(), image_svg: z.string().max(30000).optional(), page: PAGE_SCHEMA },
-    async ({ variant_id, image_svg, page, ...f }) => { const v = db.variants.find(x => x.id === variant_id); if (!v) return out({ error: "variant not found" });
-      if (image_svg !== undefined) v.svg = cleanSvg(image_svg);
-      if (page !== undefined) v.page = cleanPage(page);
-      Object.assign(v, Object.fromEntries(Object.entries(f).filter(([, x]) => x !== undefined))); save(); return out({ ok: true, variant: v }); });
+    async ({ variant_id, image_svg, page, ...f }) => {
+      const v = await store.getVariant(user.id, variant_id);
+      if (!v) return out({ error: "variant not found" });
+      const patch = {};
+      if (image_svg !== undefined) patch.svg = cleanSvg(image_svg);
+      if (page !== undefined) patch.page = cleanPage(page);
+      for (const [key, value] of Object.entries(f)) if (value !== undefined) patch[key] = value;
+      const updated = await store.updateVariant(user.id, v.id, patch);
+      return out({ ok: true, variant: updated });
+    });
   return s;
 }
-app.post("/mcp/:key", async (req, res) => {
-  if (req.params.key !== MCP_KEY) return res.status(401).json({ error: "bad key" });
-  const server = buildMcp(req);
+app.post("/mcp/:key", ah(async (req, res) => {
+  const key = req.params.key;
+  let user = await store.findUserByMcpKey(key);
+  if (!user && MCP_KEY && key === MCP_KEY && MCP_USER_EMAIL) user = await store.findUserByEmail(MCP_USER_EMAIL);
+  if (!user) return res.status(401).json({ error: "bad key" });
+  const server = buildMcp(req, user);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   res.on("close", () => { transport.close(); server.close(); });
   await server.connect(transport);
   await transport.handleRequest(req, res, req.body);
-});
+}));
 app.get("/mcp/:key", (req, res) => res.status(405).json({ error: "Use POST" }));
 
-app.listen(PORT, () => console.log(`AdLoop on :${PORT}  MCP at /mcp/${MCP_KEY}`));
+app.use((err, req, res, next) => {
+  console.error(err);
+  if (res.headersSent) return next(err);
+  res.status(500).send(page("Something went wrong", `<h1>Something went wrong</h1><p class="lede">Please try again in a moment.</p>`, "", req.user));
+});
+
+// On Vercel the Express app is exported as a serverless function. Locally we
+// listen on a port like a normal Node server.
+export default app;
+if (!process.env.VERCEL) app.listen(PORT, () => console.log(`AdLoop on :${PORT}${process.env.DATABASE_URL ? "" : "  (local JSON store)"}`));
